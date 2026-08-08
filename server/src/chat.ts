@@ -7,10 +7,9 @@ import {
   estimateTokens,
 } from "./chat-utils.js";
 import {
-  addAnonymousTokens,
+  adjustAnonymousTokens,
   FREE_TOKEN_LIMIT,
   getAnonymousTokens,
-  reserveAnonymousTokens,
   type ChatMessage,
 } from "./db.js";
 import { getAgent, buildAgentWorkflowPrompt, type AgentId } from "./agents/definitions.js";
@@ -47,6 +46,7 @@ export interface StreamChatOptions {
   noSqlMode?: boolean;
   approvedToolCalls?: string[];
   signal?: AbortSignal;
+  reservedAnonymousTokens?: number;
 }
 
 export interface StreamChatResult {
@@ -169,7 +169,11 @@ export async function createChatStream(
           options.anonymousSessionId &&
           usage.totalTokens > 0
         ) {
-          addAnonymousTokens(options.anonymousSessionId, usage.totalTokens);
+          const reserved = options.reservedAnonymousTokens ?? 0;
+          const delta = usage.totalTokens - reserved;
+          if (delta !== 0) {
+            adjustAnonymousTokens(options.anonymousSessionId, delta);
+          }
         }
         return usage;
       },
@@ -192,16 +196,14 @@ export async function createChatStream(
 
   const adapter = getProviderAdapter(providerCredentials.provider);
   const mcpServers = options.userId ? listMcpServers(options.userId) : [];
-  const autoApproveTools =
-    userAutoApprovesMcpTools(options.userId) || approvedToolIds.size > 0;
+  const globalAutoApprove = userAutoApprovesMcpTools(options.userId);
   const { tools, executeTool: baseExecuteTool } = await loadMcpTools(
     mcpServers,
-    options.userId ?? "anonymous",
-    { autoApproveTools }
+    options.userId ?? "anonymous"
   );
 
   const executeTool = async (call: ToolCall) => {
-    if (!autoApproveTools && !approvedToolIds.has(call.id)) {
+    if (!globalAutoApprove && !approvedToolIds.has(call.id)) {
       return {
         toolCallId: call.id,
         content:
@@ -273,7 +275,11 @@ export async function createChatStream(
         !options.isAuthenticated &&
         options.anonymousSessionId
       ) {
-        addAnonymousTokens(options.anonymousSessionId, usage.totalTokens);
+        const reserved = options.reservedAnonymousTokens ?? 0;
+        const delta = usage.totalTokens - reserved;
+        if (delta !== 0) {
+          adjustAnonymousTokens(options.anonymousSessionId, delta);
+        }
       }
 
       if (options.userId) {

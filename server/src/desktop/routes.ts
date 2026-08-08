@@ -96,6 +96,11 @@ export function registerDesktopRoutes(app: Express, getSession: GetSession) {
       return res.status(400).send("GitHub OAuth failed");
     }
 
+    const session = await getSession(req);
+    if (!session?.user || session.user.id !== result.userId) {
+      return res.status(403).send("GitHub OAuth session mismatch");
+    }
+
     const clientUrl = process.env.CLIENT_URL ?? "http://localhost:5173";
     res.redirect(`${clientUrl}/desktop?github=connected`);
   });

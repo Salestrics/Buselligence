@@ -126,6 +126,11 @@ export function saveUserSettings(
         ? 1
         : 0;
 
+  const apiBaseUrl =
+    input.apiBaseUrl === undefined
+      ? existing?.api_base_url ?? null
+      : input.apiBaseUrl;
+
   if (existing) {
     db.prepare(
       `UPDATE user_settings
@@ -136,7 +141,7 @@ export function saveUserSettings(
       input.provider,
       input.model ?? definition.defaultModel,
       encryptedKey,
-      input.apiBaseUrl ?? null,
+      apiBaseUrl,
       autoApprove,
       userId
     );
@@ -149,7 +154,7 @@ export function saveUserSettings(
       input.provider,
       input.model ?? definition.defaultModel,
       encryptedKey,
-      input.apiBaseUrl ?? null,
+      apiBaseUrl,
       autoApprove
     );
   }

@@ -44,19 +44,36 @@ export function getAnonymousTokens(sessionId: string): number {
 }
 
 export function addAnonymousTokens(sessionId: string, tokens: number): number {
-  const apply = db.transaction((id: string, delta: number) => {
-    db.prepare(
-      `INSERT INTO anonymous_sessions (id, tokens_used)
-       VALUES (?, ?)
-       ON CONFLICT(id) DO UPDATE SET
-         tokens_used = tokens_used + excluded.tokens_used,
-         updated_at = datetime('now')`
-    ).run(id, delta);
+  return adjustAnonymousTokens(sessionId, tokens);
+}
 
-    return getAnonymousTokens(id);
+export function adjustAnonymousTokens(sessionId: string, delta: number): number {
+  const apply = db.transaction((id: string, amount: number) => {
+    if (amount === 0) {
+      return getAnonymousTokens(id);
+    }
+
+    const row = db
+      .prepare("SELECT tokens_used FROM anonymous_sessions WHERE id = ?")
+      .get(id) as { tokens_used: number } | undefined;
+    const current = row?.tokens_used ?? 0;
+    const next = Math.max(0, current + amount);
+
+    if (!row) {
+      db.prepare("INSERT INTO anonymous_sessions (id, tokens_used) VALUES (?, ?)").run(
+        id,
+        next
+      );
+    } else {
+      db.prepare(
+        "UPDATE anonymous_sessions SET tokens_used = ?, updated_at = datetime('now') WHERE id = ?"
+      ).run(next, id);
+    }
+
+    return next;
   });
 
-  return apply(sessionId, tokens);
+  return apply(sessionId, delta);
 }
 
 export function reserveAnonymousTokens(
@@ -133,6 +150,13 @@ export function saveConversation(
       "UPDATE conversations SET title = ?, messages = ?, updated_at = datetime('now') WHERE id = ? AND user_id = ?"
     ).run(title, payload, id, userId);
   } else {
+    const idTaken = db
+      .prepare("SELECT user_id FROM conversations WHERE id = ?")
+      .get(id) as { user_id: string } | undefined;
+    if (idTaken && idTaken.user_id !== userId) {
+      throw new Error("conversation_id_conflict");
+    }
+
     db.prepare(
       "INSERT INTO conversations (id, user_id, title, messages) VALUES (?, ?, ?, ?)"
     ).run(id, userId, title, payload);

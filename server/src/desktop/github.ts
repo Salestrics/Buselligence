@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import { decryptSecret, encryptSecret } from "../crypto.js";
 import { db } from "../db.js";
 import { assertSafeOutboundUrl } from "../security/url-policy.js";
@@ -54,7 +54,53 @@ db.exec(`
     created_at TEXT NOT NULL DEFAULT (datetime('now')),
     updated_at TEXT NOT NULL DEFAULT (datetime('now'))
   );
+
+  CREATE TABLE IF NOT EXISTS desktop_github_oauth_states (
+    state TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL,
+    expires_at TEXT NOT NULL
+  );
 `);
+
+const OAUTH_STATE_TTL_MS = 10 * 60 * 1000;
+
+function cleanupExpiredOAuthStates(): void {
+  db.prepare("DELETE FROM desktop_github_oauth_states WHERE expires_at < datetime('now')").run();
+}
+
+function createOAuthState(userId: string): string {
+  cleanupExpiredOAuthStates();
+  const state = randomBytes(32).toString("hex");
+  const expiresAt = new Date(Date.now() + OAUTH_STATE_TTL_MS).toISOString();
+
+  db.prepare(
+    "INSERT INTO desktop_github_oauth_states (state, user_id, expires_at) VALUES (?, ?, ?)"
+  ).run(state, userId, expiresAt);
+
+  return encryptSecret(state);
+}
+
+function consumeOAuthState(state: string): string | null {
+  cleanupExpiredOAuthStates();
+
+  let nonce: string;
+  try {
+    nonce = decryptSecret(state);
+  } catch {
+    return null;
+  }
+
+  const row = db
+    .prepare(
+      "SELECT user_id FROM desktop_github_oauth_states WHERE state = ? AND expires_at >= datetime('now')"
+    )
+    .get(nonce) as { user_id: string } | undefined;
+
+  if (!row) return null;
+
+  db.prepare("DELETE FROM desktop_github_oauth_states WHERE state = ?").run(nonce);
+  return row.user_id;
+}
 
 export function githubOAuthConfigured(): boolean {
   return Boolean(process.env.GITHUB_CLIENT_ID && process.env.GITHUB_CLIENT_SECRET);
@@ -63,7 +109,7 @@ export function githubOAuthConfigured(): boolean {
 export function getGitHubAuthorizeUrl(userId: string): string | null {
   if (!githubOAuthConfigured()) return null;
 
-  const state = encryptSecret(userId);
+  const state = createOAuthState(userId);
   const params = new URLSearchParams({
     client_id: process.env.GITHUB_CLIENT_ID!,
     redirect_uri: `${process.env.BETTER_AUTH_URL ?? "http://localhost:3001"}/api/desktop/github/callback`,
@@ -80,12 +126,8 @@ export async function exchangeGitHubCode(
 ): Promise<{ userId: string; username: string; avatarUrl?: string } | null> {
   if (!githubOAuthConfigured()) return null;
 
-  let userId: string;
-  try {
-    userId = decryptSecret(state);
-  } catch {
-    return null;
-  }
+  const userId = consumeOAuthState(state);
+  if (!userId) return null;
 
   const tokenRes = await fetch("https://github.com/login/oauth/access_token", {
     method: "POST",

@@ -1,5 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { db } from "../db.js";
+import { getCompany } from "./companies.js";
+import { getContact, getLead } from "./contacts.js";
 import { parseJsonObject } from "./schema.js";
 import type { ActivityType, OutboundActivityPublic } from "./types.js";
 
@@ -70,6 +72,16 @@ export function createActivity(
     metadata?: Record<string, unknown>;
   }
 ): OutboundActivityPublic {
+  if (input.contactId && !getContact(input.contactId, userId)) {
+    throw new Error("contact_not_found");
+  }
+  if (input.companyId && !getCompany(input.companyId, userId)) {
+    throw new Error("company_not_found");
+  }
+  if (input.leadId && !getLead(input.leadId, userId)) {
+    throw new Error("lead_not_found");
+  }
+
   const id = randomUUID();
   db.prepare(
     `INSERT INTO outbound_activities
