@@ -1,4 +1,3 @@
-import { randomUUID } from "node:crypto";
 import { db } from "../db.js";
 
 export interface AIPermissions {
@@ -10,8 +9,17 @@ export interface AIPermissions {
   askBeforeExecution: boolean;
 }
 
-export function getPermissions(userId: string): AIPermissions {
-  const row = db.prepare("SELECT * FROM desktop_permissions WHERE user_id = ?").get(userId) as {
+const DEFAULT_PERMISSIONS: AIPermissions = {
+  readFiles: true,
+  modifyFiles: true,
+  runCommands: true,
+  installPackages: false,
+  deploy: false,
+  askBeforeExecution: true,
+};
+
+function readPermissionsRow(userId: string) {
+  return db.prepare("SELECT * FROM desktop_permissions WHERE user_id = ?").get(userId) as {
     read_files: number;
     modify_files: number;
     run_commands: number;
@@ -19,20 +27,9 @@ export function getPermissions(userId: string): AIPermissions {
     deploy: number;
     ask_before_execution: number;
   } | undefined;
+}
 
-  if (!row) {
-    const defaults: AIPermissions = {
-      readFiles: true,
-      modifyFiles: true,
-      runCommands: true,
-      installPackages: false,
-      deploy: false,
-      askBeforeExecution: true,
-    };
-    savePermissions(userId, defaults);
-    return defaults;
-  }
-
+function rowToPermissions(row: NonNullable<ReturnType<typeof readPermissionsRow>>): AIPermissions {
   return {
     readFiles: row.read_files === 1,
     modifyFiles: row.modify_files === 1,
@@ -43,7 +40,32 @@ export function getPermissions(userId: string): AIPermissions {
   };
 }
 
-export function savePermissions(userId: string, perms: AIPermissions): AIPermissions {
+export function getPermissions(userId: string): AIPermissions {
+  const row = readPermissionsRow(userId);
+
+  if (!row) {
+    savePermissions(userId, DEFAULT_PERMISSIONS);
+    return DEFAULT_PERMISSIONS;
+  }
+
+  return rowToPermissions(row);
+}
+
+export function savePermissions(
+  userId: string,
+  perms: Partial<AIPermissions>
+): AIPermissions {
+  const row = readPermissionsRow(userId);
+  const existing = row ? rowToPermissions(row) : DEFAULT_PERMISSIONS;
+  const merged: AIPermissions = {
+    readFiles: perms.readFiles ?? existing.readFiles,
+    modifyFiles: perms.modifyFiles ?? existing.modifyFiles,
+    runCommands: perms.runCommands ?? existing.runCommands,
+    installPackages: perms.installPackages ?? existing.installPackages,
+    deploy: perms.deploy ?? existing.deploy,
+    askBeforeExecution: perms.askBeforeExecution ?? existing.askBeforeExecution,
+  };
+
   db.prepare(
     `INSERT INTO desktop_permissions (user_id, read_files, modify_files, run_commands, install_packages, deploy, ask_before_execution)
      VALUES (?, ?, ?, ?, ?, ?, ?)
@@ -57,14 +79,14 @@ export function savePermissions(userId: string, perms: AIPermissions): AIPermiss
        updated_at = datetime('now')`
   ).run(
     userId,
-    perms.readFiles ? 1 : 0,
-    perms.modifyFiles ? 1 : 0,
-    perms.runCommands ? 1 : 0,
-    perms.installPackages ? 1 : 0,
-    perms.deploy ? 1 : 0,
-    perms.askBeforeExecution ? 1 : 0
+    merged.readFiles ? 1 : 0,
+    merged.modifyFiles ? 1 : 0,
+    merged.runCommands ? 1 : 0,
+    merged.installPackages ? 1 : 0,
+    merged.deploy ? 1 : 0,
+    merged.askBeforeExecution ? 1 : 0
   );
-  return getPermissions(userId);
+  return merged;
 }
 
 export const ALLOWED_COMMANDS = ["npm", "pnpm", "yarn", "git", "docker", "python", "cargo", "go", "node"];

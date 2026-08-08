@@ -50,13 +50,18 @@ const AGENTS = [
 ] as const;
 
 const activeBuilds = new Set<string>();
+const STALE_BUILD_MINUTES = 30;
 
 function claimBuild(buildId: string, userId: string): boolean {
   const result = db
     .prepare(
       `UPDATE genesis_builds
        SET status = 'building', updated_at = datetime('now')
-       WHERE id = ? AND user_id = ? AND status IN ('pending', 'failed')`
+       WHERE id = ? AND user_id = ?
+         AND (
+           status IN ('pending', 'failed')
+           OR (status = 'building' AND updated_at < datetime('now', '-${STALE_BUILD_MINUTES} minutes'))
+         )`
     )
     .run(buildId, userId);
   return result.changes > 0;
@@ -318,7 +323,7 @@ export async function* runGenesisBuild(
   const build = getBuild(userId, buildId);
   if (!build) throw new Error("Build not found");
 
-  if (build.status === "building" || activeBuilds.has(buildId)) {
+  if (activeBuilds.has(buildId)) {
     throw new Error("Build already in progress");
   }
 

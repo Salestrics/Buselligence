@@ -3,6 +3,14 @@ import assert from "node:assert/strict";
 import { assertSafeApiBaseUrl, assertSafeMcpRemoteUrl } from "../security/url-policy.js";
 import { sanitizeStdioEnv } from "../security/mcp-policy.js";
 import { checkAnonymousLimit } from "../chat.js";
+import {
+  adjustAnonymousTokens,
+  FREE_TOKEN_LIMIT,
+  reserveAnonymousTokens,
+} from "../db.js";
+import { saveUserSettings } from "../settings.js";
+
+const TEST_USER = "test-user-settings-bug-audit";
 
 describe("url-policy", () => {
   it("blocks private MCP URLs", () => {
@@ -42,5 +50,34 @@ describe("anonymous quota", () => {
   it("allows authenticated users", () => {
     const result = checkAnonymousLimit(undefined, true, false);
     assert.equal(result.allowed, true);
+  });
+});
+
+describe("anonymous token reservation", () => {
+  it("prevents concurrent over-limit reservations", () => {
+    const sessionId = `quota-test-${Date.now()}`;
+    const first = reserveAnonymousTokens(sessionId, FREE_TOKEN_LIMIT - 100, FREE_TOKEN_LIMIT);
+    assert.equal(first.allowed, true);
+
+    const second = reserveAnonymousTokens(sessionId, 200, FREE_TOKEN_LIMIT);
+    assert.equal(second.allowed, false);
+
+    adjustAnonymousTokens(sessionId, -first.tokensUsed);
+  });
+});
+
+describe("settings partial update", () => {
+  it("preserves apiBaseUrl when omitted", () => {
+    saveUserSettings(TEST_USER, {
+      provider: "openai",
+      apiBaseUrl: "https://api.openai.com/v1",
+    });
+
+    const updated = saveUserSettings(TEST_USER, {
+      provider: "openai",
+      model: "gpt-4o",
+    });
+
+    assert.equal(updated.apiBaseUrl, "https://api.openai.com/v1");
   });
 });

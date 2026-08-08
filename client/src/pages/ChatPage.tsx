@@ -196,7 +196,14 @@ export function ChatPage() {
         },
         onError: (message) => {
           setError(message);
-          if (!isAuthenticated) setRequiresSignIn(true);
+          if (
+            !isAuthenticated &&
+            (message.toLowerCase().includes("token") ||
+              message.toLowerCase().includes("sign in") ||
+              message.toLowerCase().includes("api key"))
+          ) {
+            setRequiresSignIn(true);
+          }
           setLoading(false);
         },
       },

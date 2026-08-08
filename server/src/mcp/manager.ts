@@ -266,8 +266,7 @@ export async function testMcpServer(
 
 export async function loadMcpTools(
   servers: McpServerPublic[],
-  userId: string,
-  options?: { autoApproveTools?: boolean }
+  userId: string
 ): Promise<{
   tools: ToolDefinition[];
   executeTool: (call: ToolCall) => Promise<ToolResult>;
@@ -312,18 +311,7 @@ export async function loadMcpTools(
     }
   }
 
-  const autoApprove = options?.autoApproveTools ?? false;
-
   async function executeTool(call: ToolCall): Promise<ToolResult> {
-    if (!autoApprove) {
-      return {
-        toolCallId: call.id,
-        content:
-          "MCP tool execution requires approval. Enable auto-approve in Settings or pass approvedToolCalls in your chat request.",
-        isError: true,
-      };
-    }
-
     const parsed = parseNamespacedToolName(call.name);
     if (!parsed) {
       return {

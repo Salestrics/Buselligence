@@ -7,6 +7,7 @@ import { auth, authHandler } from "./auth.js";
 import type { AgentId } from "./agents/definitions.js";
 import {
   checkAnonymousLimit,
+  countMessageTokens,
   createChatStream,
   createConversationTitle,
   userHasConfiguredApiKey,
@@ -18,6 +19,7 @@ import {
   getAnonymousTokens,
   getConversation,
   listConversations,
+  reserveAnonymousTokens,
   saveConversation,
   type ChatMessage,
 } from "./db.js";
@@ -707,6 +709,7 @@ app.post("/api/chat", async (req, res) => {
   }
 
   const hasUserApiKey = userHasConfiguredApiKey(userId);
+  const estimatedTokens = countMessageTokens(messages) + 4096;
   const limitCheck = checkAnonymousLimit(
     anonymousSessionId,
     isAuthenticated,
@@ -721,6 +724,30 @@ app.post("/api/chat", async (req, res) => {
       tokensUsed: limitCheck.tokensUsed,
       limit: limitCheck.limit,
     });
+  }
+
+  let reservedAnonymousTokens = 0;
+  if (
+    !isAuthenticated &&
+    !hasUserApiKey &&
+    anonymousSessionId &&
+    serverDemoKeyEnabled()
+  ) {
+    const reservation = reserveAnonymousTokens(
+      anonymousSessionId,
+      estimatedTokens,
+      FREE_TOKEN_LIMIT
+    );
+    if (!reservation.allowed) {
+      return res.status(402).json({
+        error: "token_limit_reached",
+        message:
+          "You've used the demo token allowance. Sign in and add your own API key to continue.",
+        tokensUsed: reservation.tokensUsed,
+        limit: FREE_TOKEN_LIMIT,
+      });
+    }
+    reservedAnonymousTokens = estimatedTokens;
   }
 
   if (!isAuthenticated && !serverDemoKeyEnabled()) {
@@ -758,6 +785,7 @@ app.post("/api/chat", async (req, res) => {
         ? (req.body.approvedToolCalls as string[])
         : undefined,
       signal: abortController.signal,
+      reservedAnonymousTokens,
     };
 
     const { stream, getUsage } = await createChatStream(chatOptions);
@@ -767,15 +795,15 @@ app.post("/api/chat", async (req, res) => {
       res.write(`data: ${JSON.stringify(event)}\n\n`);
     }
 
-    if (abortController.signal.aborted) {
-      res.end();
-      return;
-    }
-
     const usage = await getUsage();
     const updatedTokens = anonymousSessionId
       ? getAnonymousTokens(anonymousSessionId)
       : 0;
+
+    if (abortController.signal.aborted) {
+      res.end();
+      return;
+    }
 
     res.write(
       `data: ${JSON.stringify({
@@ -832,10 +860,17 @@ app.get("/api/conversations/:id", async (req, res) => {
     return res.status(404).json({ error: "Conversation not found" });
   }
 
+  let parsedMessages: ChatMessage[];
+  try {
+    parsedMessages = JSON.parse(conversation.messages) as ChatMessage[];
+  } catch {
+    return res.status(500).json({ error: "Conversation data is corrupted" });
+  }
+
   res.json({
     id: conversation.id,
     title: conversation.title,
-    messages: JSON.parse(conversation.messages) as ChatMessage[],
+    messages: parsedMessages,
     createdAt: conversation.created_at,
     updatedAt: conversation.updated_at,
   });
@@ -857,13 +892,20 @@ app.post("/api/conversations", async (req, res) => {
     return res.status(400).json({ error: "Messages are required" });
   }
 
-  const saved = saveConversation(id, session.user.id, title, messages);
-  res.json({
-    id: saved.id,
-    title: saved.title,
-    createdAt: saved.created_at,
-    updatedAt: saved.updated_at,
-  });
+  try {
+    const saved = saveConversation(id, session.user.id, title, messages);
+    res.json({
+      id: saved.id,
+      title: saved.title,
+      createdAt: saved.created_at,
+      updatedAt: saved.updated_at,
+    });
+  } catch (error) {
+    if (error instanceof Error && error.message === "conversation_id_conflict") {
+      return res.status(409).json({ error: "Conversation ID already in use" });
+    }
+    throw error;
+  }
 });
 
 app.delete("/api/conversations/:id", async (req, res) => {

@@ -94,6 +94,14 @@ export async function fetchUsage(
     headers: getHeaders(anonymousSessionId),
     credentials: "include",
   });
+  if (!res.ok) {
+    return {
+      authenticated: false,
+      tokensUsed: 0,
+      limit: null,
+      canSave: false,
+    };
+  }
   return res.json();
 }
 
@@ -241,56 +249,69 @@ export async function streamChat(
   const reader = res.body.getReader();
   const decoder = new TextDecoder();
   let buffer = "";
+  let streamCompleted = false;
+  let streamErrored = false;
 
-  while (true) {
-    const { done, value } = await reader.read();
-    if (done) break;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
 
-    buffer += decoder.decode(value, { stream: true });
-    const lines = buffer.split("\n");
-    buffer = lines.pop() ?? "";
+      buffer += decoder.decode(value, { stream: true });
+      const lines = buffer.split("\n");
+      buffer = lines.pop() ?? "";
 
-    for (const line of lines) {
-      if (!line.startsWith("data: ")) continue;
-      const payload = line.slice(6);
-      if (payload === "[DONE]") return;
-
-      try {
-        const data = JSON.parse(payload);
-        if (data.type === "delta") {
-          handlers.onDelta(data.content);
-        } else if (data.type === "tool_call") {
-          handlers.onToolEvent({
-            type: "tool_call",
-            name: data.toolCall?.name,
-          });
-        } else if (data.type === "tool_result") {
-          handlers.onToolEvent({
-            type: "tool_result",
-            name: data.toolResult?.toolCallId,
-            content: data.toolResult?.content,
-            isError: data.toolResult?.isError,
-          });
-        } else if (data.type === "status") {
-          handlers.onToolEvent({
-            type: "status",
-            content: data.status,
-          });
-        } else if (data.type === "done") {
-          handlers.onDone({
-            tokensUsed: data.tokensUsed,
-            limit: data.limit,
-            requiresSignIn: data.requiresSignIn,
-            canSave: data.canSave,
-            provider: data.usage?.provider,
-            model: data.usage?.model,
-          });
-        } else if (data.type === "error") {
-          handlers.onError(data.message);
+      for (const line of lines) {
+        if (!line.startsWith("data: ")) continue;
+        const payload = line.slice(6);
+        if (payload === "[DONE]") {
+          streamCompleted = true;
+          return;
         }
-      } catch {
-        // ignore malformed chunks
+
+        try {
+          const data = JSON.parse(payload);
+          if (data.type === "delta") {
+            handlers.onDelta(data.content);
+          } else if (data.type === "tool_call") {
+            handlers.onToolEvent({
+              type: "tool_call",
+              name: data.toolCall?.name,
+            });
+          } else if (data.type === "tool_result") {
+            handlers.onToolEvent({
+              type: "tool_result",
+              name: data.toolResult?.toolCallId,
+              content: data.toolResult?.content,
+              isError: data.toolResult?.isError,
+            });
+          } else if (data.type === "status") {
+            handlers.onToolEvent({
+              type: "status",
+              content: data.status,
+            });
+          } else if (data.type === "done") {
+            streamCompleted = true;
+            handlers.onDone({
+              tokensUsed: data.tokensUsed,
+              limit: data.limit,
+              requiresSignIn: data.requiresSignIn,
+              canSave: data.canSave,
+              provider: data.usage?.provider,
+              model: data.usage?.model,
+            });
+          } else if (data.type === "error") {
+            streamErrored = true;
+            handlers.onError(data.message);
+          }
+        } catch {
+          // ignore malformed chunks
+        }
       }
+    }
+  } finally {
+    if (!streamCompleted && !streamErrored) {
+      handlers.onError("Connection closed before the response completed");
     }
   }
 }
